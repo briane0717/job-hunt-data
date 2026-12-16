@@ -1,4 +1,4 @@
-// Step 18: list the Workable postings the scam check leaves out (title, company, the sentence that tripped it).
+// Step 19: after the fixes, list again the Workable postings the scam check leaves out (title, company, the sentence that tripped it).
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { plainText, scamText } from '../collector/scam.mjs';
