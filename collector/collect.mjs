@@ -27,6 +27,23 @@ import { fileURLToPath } from 'node:url';
 
 import { coordsOf, loadGazetteer, placeOf } from './place.mjs';
 import { isJunkTitle, isReposter, junkPosters } from './junk.mjs';
+import { emptyLure, isScamTitle, notEmployer, scamText } from './scam.mjs';
+
+// Boards that send the full posting (Lever, Ashby, Workable's feed) get their text checked for scam asks
+// as it comes in (see scam.mjs); only the verdict is kept, so the published files stay small.
+const scamIds = new Set();
+const emptyIds = new Set();
+const scamCount = new Map();
+const emptyCount = new Map();
+function checkText(id, company, title, place, text) {
+  if (scamText(text, place)) {
+    scamIds.add(id);
+    scamCount.set(company, (scamCount.get(company) ?? 0) + 1);
+  } else if (emptyLure(title, text)) {
+    emptyIds.add(id);
+    emptyCount.set(company, (emptyCount.get(company) ?? 0) + 1);
+  }
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -403,28 +420,37 @@ async function greenhouse(slug) {
 
 async function lever(slug) {
   const data = await getJson(`https://api.lever.co/v0/postings/${encodeURIComponent(slug)}?mode=json`);
-  return (Array.isArray(data) ? data : []).map((j) => ({
-    i: `lv:${slug}:${j.id}`,
-    t: j.text,
-    c: BOARD_NAMES.lever?.[slug] || pretty(slug),
-    l: withRemote(j.categories?.location, j.workplaceType === 'remote'),
-    u: j.hostedUrl,
-    d: j.createdAt ? new Date(j.createdAt).toISOString() : '',
-    s: 'lever',
-  }));
+  return (Array.isArray(data) ? data : []).map((j) => {
+    const job = {
+      i: `lv:${slug}:${j.id}`,
+      t: j.text,
+      c: BOARD_NAMES.lever?.[slug] || pretty(slug),
+      l: withRemote(j.categories?.location, j.workplaceType === 'remote'),
+      u: j.hostedUrl,
+      d: j.createdAt ? new Date(j.createdAt).toISOString() : '',
+      s: 'lever',
+    };
+    const text = [j.descriptionPlain, ...(j.lists || []).map((x) => `${x.text}\n${x.content}`), j.additionalPlain].filter(Boolean).join('\n');
+    checkText(job.i, job.c, job.t, job.l, text);
+    return job;
+  });
 }
 
 async function ashby(slug) {
   const data = await getJson(`https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(slug)}`);
-  return (data.jobs || []).map((j) => ({
-    i: `ab:${slug}:${j.id}`,
-    t: j.title,
-    c: BOARD_NAMES.ashby?.[slug] || pretty(slug),
-    l: withRemote(j.location, j.isRemote),
-    u: j.jobUrl,
-    d: j.publishedAt || '',
-    s: 'ashby',
-  }));
+  return (data.jobs || []).map((j) => {
+    const job = {
+      i: `ab:${slug}:${j.id}`,
+      t: j.title,
+      c: BOARD_NAMES.ashby?.[slug] || pretty(slug),
+      l: withRemote(j.location, j.isRemote),
+      u: j.jobUrl,
+      d: j.publishedAt || '',
+      s: 'ashby',
+    };
+    checkText(job.i, job.c, job.t, job.l, j.descriptionPlain || j.descriptionHtml || '');
+    return job;
+  });
 }
 
 function workdayDate(postedOn) {
@@ -714,8 +740,10 @@ async function workableFeed() {
         continue;
       }
       const date = tag(block, 'date');
+      const id = `wk:${url.split('/').slice(-2).join(':')}`;
+      checkText(id, company, title, place, tag(block, 'description'));
       byUrl.set(url, {
-        i: `wk:${url.split('/').slice(-2).join(':')}`,
+        i: id,
         t: title,
         c: company,
         places: place ? [place] : [],
@@ -914,10 +942,22 @@ const badPosters = junkPosters(all);
 const trusted = new Set(['workday', 'jibe', 'oracle', 'rmk', 'phenom', 'radancy', 'eightfold', 'paradox', 'amazon'].flatMap((k) => (Array.isArray(big[k]) ? big[k] : []).map((e) => (typeof e === 'string' ? e.split('|')[3] : e.name)).filter(Boolean)));
 for (const c of trusted) badPosters.delete(c);
 console.log(`Not jobs: ${[...badPosters].join(', ') || 'no posters'}`);
+console.log(`Scam asks in ${scamIds.size} postings (${[...scamCount].filter(([, n]) => n >= 3).map(([c]) => c).join(', ') || 'no poster with several'}); ${emptyIds.size} lure titles with no text.`);
 for (const j of all) {
   if (!j.t || !j.u || seen.has(j.i)) continue;
   seen.add(j.i);
-  if (badPosters.has(j.c) || (isJunkTitle(j.t) && !trusted.has(j.c)) || isReposter(j.c)) {
+  if (
+    badPosters.has(j.c) ||
+    (isJunkTitle(j.t) && !trusted.has(j.c)) ||
+    isReposter(j.c) ||
+    // Scams and placeholders (scam.mjs): a poster with several scam asks loses all its listings,
+    // and a lure title with no text only goes when its poster has several of them.
+    isScamTitle(j.t) ||
+    notEmployer(j.i) ||
+    scamIds.has(j.i) ||
+    (scamCount.get(j.c) ?? 0) >= 3 ||
+    (emptyIds.has(j.i) && (emptyCount.get(j.c) ?? 0) >= 3)
+  ) {
     junk++;
     continue;
   }

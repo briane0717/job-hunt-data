@@ -1,14 +1,24 @@
-// Step 15: McDonald's (first 400 pages) and Starbucks (first 6,000 jobs, read slower) after the fixes.
-import { execFileSync, spawn } from 'node:child_process';
+// Step 19: after the fixes, list again the Workable postings the scam check leaves out (title, company, the sentence that tripped it).
+import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-const t0 = Date.now();
-const runPart = (only) => new Promise((resolve) => {
-  const p = spawn('node', ['collector/collect.mjs', '--only', only, '--big', 'probe/test_hourly2.json', '--out', `/tmp/t-${only}`, '--minutes', '50']);
-  let log = '';
-  p.stdout.on('data', (d) => (log += d)); p.stderr.on('data', (d) => (log += d));
-  p.on('close', () => resolve(`### ${only} (${((Date.now() - t0) / 60000).toFixed(1)} min)\n${log.slice(-3000)}`));
-});
-const logs = await Promise.all([runPart('paradox'), runPart('eightfold')]);
-let counts = '';
-try { counts = execFileSync('bash', ['-c', `for d in /tmp/t-*; do echo $d; node -e 'const m=require(process.argv[1]+"/v1/manifest.json");console.log(m.totalJobs, JSON.stringify(m.skipped))' $d; done; cat /tmp/t-paradox/v1/us/*.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const c={};for(const m of s.matchAll(/"t":"([^"]+)"/g))c[m[1]]=(c[m[1]]||0)+1;console.log(Object.entries(c).sort((a,b)=>b[1]-a[1]).slice(0,25).map(x=>x.join(": ")).join("\\n"))})'; head -c 1200 /tmp/t-paradox/v1/us/TX.json`]).toString(); } catch (e) { counts = 'count failed ' + e.message; }
-writeFileSync('probe/out/test_hourly2.txt', `minutes: ${((Date.now() - t0) / 60000).toFixed(1)}\n\n${counts}\n\n${logs.join('\n\n')}`);
+import { plainText, scamText } from '../collector/scam.mjs';
+const curl = spawn('curl', ['-sS', '--fail', '--compressed', '--max-time', '1500', '-A', 'Mozilla/5.0', 'https://www.workable.com/boards/workable.xml']);
+const tag = (b, name) => { const m = b.match(new RegExp(`<${name}>\\s*(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?\\s*</${name}>`)); return m ? m[1].trim() : ''; };
+const dec = new TextDecoder();
+let buf = '';
+const out = [];
+for await (const chunk of curl.stdout) {
+  buf += dec.decode(chunk, { stream: true });
+  let end;
+  while ((end = buf.indexOf('</job>')) >= 0) {
+    const block = buf.slice(buf.lastIndexOf('<job>', end), end);
+    buf = buf.slice(end + 6);
+    const place = [tag(block, 'city'), tag(block, 'state')].join(', ');
+    const d = tag(block, 'description');
+    if (!scamText(d, place)) continue;
+    const t = plainText(d);
+    const why = t.split(/(?<=[.!?])\s+|\n+/).find((s) => scamText(s, place)) || t.slice(0, 300);
+    out.push(`${tag(block, 'title')} | ${tag(block, 'company')} | ${tag(block, 'country')} ${place} | ${tag(block, 'url')}\n   ${why.slice(0, 400)}`);
+  }
+}
+writeFileSync('probe/out/scam-workable.txt', out.join('\n') + '\n');
