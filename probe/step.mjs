@@ -1,13 +1,24 @@
-// Step 17: run the collector with the new scam checks on the boards that send full postings
-// (Lever, Ashby, Workable) and save its log, to see how many listings the checks leave out.
+// Step 18: list the Workable postings the scam check leaves out (title, company, the sentence that tripped it).
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-const t0 = Date.now();
-const run = (only) => new Promise((resolve) => {
-  const p = spawn('node', ['collector/collect.mjs', '--only', only, '--out', `/tmp/t-${only}`, '--minutes', '40']);
-  let log = '';
-  p.stdout.on('data', (d) => (log += d)); p.stderr.on('data', (d) => (log += d));
-  p.on('close', () => resolve(`### ${only} (${((Date.now() - t0) / 60000).toFixed(1)} min)\n${log.split('\n').filter((l) => /Scam|Not jobs|Done|rror/.test(l)).join('\n')}`));
-});
-const logs = await Promise.all([run('lever,ashby'), run('workable')]);
-writeFileSync('probe/out/scam-run.txt', logs.join('\n\n') + '\n');
+import { plainText, scamText } from '../collector/scam.mjs';
+const curl = spawn('curl', ['-sS', '--fail', '--compressed', '--max-time', '1500', '-A', 'Mozilla/5.0', 'https://www.workable.com/boards/workable.xml']);
+const tag = (b, name) => { const m = b.match(new RegExp(`<${name}>\\s*(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?\\s*</${name}>`)); return m ? m[1].trim() : ''; };
+const dec = new TextDecoder();
+let buf = '';
+const out = [];
+for await (const chunk of curl.stdout) {
+  buf += dec.decode(chunk, { stream: true });
+  let end;
+  while ((end = buf.indexOf('</job>')) >= 0) {
+    const block = buf.slice(buf.lastIndexOf('<job>', end), end);
+    buf = buf.slice(end + 6);
+    const place = [tag(block, 'city'), tag(block, 'state')].join(', ');
+    const d = tag(block, 'description');
+    if (!scamText(d, place)) continue;
+    const t = plainText(d);
+    const why = t.split(/(?<=[.!?])\s+|\n+/).find((s) => scamText(s, place)) || t.slice(0, 300);
+    out.push(`${tag(block, 'title')} | ${tag(block, 'company')} | ${tag(block, 'country')} ${place} | ${tag(block, 'url')}\n   ${why.slice(0, 400)}`);
+  }
+}
+writeFileSync('probe/out/scam-workable.txt', out.join('\n') + '\n');
