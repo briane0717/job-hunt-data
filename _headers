@@ -22,3 +22,10 @@
   ! Referrer-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js; frame-ancestors 'self'; base-uri 'none'; form-action 'none'
   Referrer-Policy: no-referrer
+
+# Phone app updates (scripts/build-ota.mjs). The phone asks for ios.json each time it opens; the
+# two expo- lines tell its updater which update format this is. Always fresh, never cached.
+/ota/:runtime/ios.json
+  expo-protocol-version: 1
+  expo-sfv-version: 0
+  Cache-Control: no-cache
